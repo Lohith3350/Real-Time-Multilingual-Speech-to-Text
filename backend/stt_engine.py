@@ -3,7 +3,7 @@ from faster_whisper import WhisperModel
 
 # "small" runs fast on CPU (int8) and handles Hindi + English code-switching accurately.
 # Swap to "medium" if deploying on a GPU instance.
-MODEL_SIZE = "small"
+MODEL_SIZE = "tiny"
 model = WhisperModel(MODEL_SIZE, device="cpu", compute_type="int8")
 
 
