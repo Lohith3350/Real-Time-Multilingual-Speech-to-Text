@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Procucev AI - Real-Time Multilingual STT</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <div class="max-w-5xl mx-auto px-4 py-8">
+    <!-- Header -->
+    <header class="flex items-center justify-between border-b border-slate-800 pb-6 mb-8">
+      <div>
+        <h1 class="text-2xl font-bold text-indigo-400">Procucev Real-Time Speech-to-Text</h1>
+        <p class="text-sm text-slate-400 mt-1">Self-Hosted Multilingual Whisper Streaming (Hindi + English) • PostgreSQL CRUD</p>
+      </div>
+      <span id="statusBadge" class="px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-400">
+        Idle
+      </span>
+    </header>
+
+    <!-- Live Recorder Section -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-6 mb-8 shadow-lg">
+      <div class="flex flex-wrap items-center justify-between gap-4 mb-4">
+        <input
+          id="sessionTitle"
+          type="text"
+          placeholder="Session Title (e.g., Hindi-English Demo)"
+          class="bg-slate-800 border border-slate-700 rounded-lg px-4 py-2 text-sm text-white w-full sm:w-80 focus:outline-none focus:border-indigo-500"
+        />
+        <div class="flex gap-3">
+          <button
+            id="startBtn"
+            onclick="startRecording()"
+            class="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-lg text-sm font-medium transition"
+          >
+            Start Live Mic
+          </button>
+          <button
+            id="stopBtn"
+            onclick="stopRecording()"
+            disabled
+            class="bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white px-4 py-2 rounded-lg text-sm font-medium transition"
+          >
+            Stop
+          </button>
+          <button
+            onclick="saveTranscription()"
+            class="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg text-sm font-medium transition"
+          >
+            Save to DB
+          </button>
+        </div>
+      </div>
+
+      <textarea
+        id="liveTranscript"
+        rows="5"
+        placeholder="Speak in English, Hindi, or Hinglish... Live words will appear here."
+        class="w-full bg-slate-950 border border-slate-800 rounded-lg p-4 text-slate-200 focus:outline-none focus:border-indigo-500 leading-relaxed"
+      ></textarea>
+      <div class="flex justify-between items-center mt-2 text-xs text-slate-400">
+        <span>Detected Languages: <strong id="detectedLangs" class="text-indigo-400">None yet</strong></span>
+        <button onclick="clearBox()" class="hover:text-slate-200 underline">Clear Text</button>
+      </div>
+    </section>
+
+    <!-- CRUD History Dashboard -->
+    <section>
+      <h2 class="text-lg font-semibold mb-4 text-slate-200">Saved Transcriptions Dashboard</h2>
+      <div id="historyList" class="space-y-4"></div>
+    </section>
+  </div>
+
+  <script>
+    let socket = null;
+    let audioContext = null;
+    let processor = null;
+    let mediaStream = null;
+    let languageSet = new Set();
+
+    const wsProtocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const WS_URL = `${wsProtocol}//${location.host}/ws/transcribe`;
+
+    async function startRecording() {
+      try {
+        languageSet.clear();
+        document.getElementById("detectedLangs").innerText = "Listening...";
+        socket = new WebSocket(WS_URL);
+
+        socket.onopen = async () => {
+          document.getElementById("statusBadge").innerText = "Recording Live";
+          document.getElementById("statusBadge").className =
+            "px-3 py-1 rounded-full text-xs font-medium bg-rose-950 text-rose-400 animate-pulse";
+          document.getElementById("startBtn").disabled = true;
+          document.getElementById("stopBtn").disabled = false;
+
+          mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          audioContext = new AudioContext({ sampleRate: 16000 });
+          const source = audioContext.createMediaStreamSource(mediaStream);
+
+          processor = audioContext.createScriptProcessor(4096, 1, 1);
+          processor.onaudioprocess = (e) => {
+            if (socket && socket.readyState === WebSocket.OPEN) {
+              const float32Data = e.inputBuffer.getChannelData(0);
+              const int16Data = new Int16Array(float32Data.length);
+              for (let i = 0; i < float32Data.length; i++) {
+                int16Data[i] = Math.max(-1, Math.min(1, float32Data[i])) * 0x7fff;
+              }
+              socket.send(int16Data.buffer);
+            }
+          };
+
+          source.connect(processor);
+          processor.connect(audioContext.destination);
+        };
+
+        socket.onmessage = (event) => {
+          const data = JSON.parse(event.data);
+          if (data.text) {
+            const box = document.getElementById("liveTranscript");
+            box.value = (box.value + " " + data.text).trim();
+          }
+          if (data.language) {
+            languageSet.add(data.language);
+            document.getElementById("detectedLangs").innerText = Array.from(languageSet).join(", ");
+          }
+        };
+
+        socket.onclose = () => resetUIState();
+      } catch (err) {
+        alert("Microphone access denied or WebSocket error: " + err.message);
+        resetUIState();
+      }
+    }
+
+    function stopRecording() {
+      if (processor) processor.disconnect();
+      if (audioContext) audioContext.close();
+      if (mediaStream) mediaStream.getTracks().forEach((t) => t.stop());
+      if (socket) socket.close();
+      resetUIState();
+    }
+
+    function resetUIState() {
+      document.getElementById("statusBadge").innerText = "Idle";
+      document.getElementById("statusBadge").className =
+        "px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-400";
+      document.getElementById("startBtn").disabled = false;
+      document.getElementById("stopBtn").disabled = true;
+    }
+
+    function clearBox() {
+      document.getElementById("liveTranscript").value = "";
+      languageSet.clear();
+      document.getElementById("detectedLangs").innerText = "None yet";
+    }
+
+    // --- CRUD Operations ---
+    async function saveTranscription() {
+      const content = document.getElementById("liveTranscript").value.trim();
+      const title = document.getElementById("sessionTitle").value.trim() || "Untitled Session";
+      if (!content) return alert("Transcript is empty!");
+
+      await fetch("/api/transcriptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title,
+          content,
+          detected_languages: Array.from(languageSet).join(", ") || "multilingual",
+        }),
+      });
+
+      document.getElementById("sessionTitle").value = "";
+      clearBox();
+      loadHistory();
+    }
+
+    async function loadHistory() {
+      const res = await fetch("/api/transcriptions");
+      const items = await res.json();
+      const container = document.getElementById("historyList");
+
+      if (items.length === 0) {
+        container.innerHTML = `<p class="text-slate-500 text-sm">No transcriptions saved yet.</p>`;
+        return;
+      }
+
+      container.innerHTML = items
+        .map(
+          (item) => `
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+          <div class="flex justify-between items-start gap-4 mb-2">
+            <div>
+              <input id="title-${item.id}" value="${item.title.replace(/"/g, "&quot;")}"
+                class="bg-transparent font-semibold text-indigo-300 focus:bg-slate-800 px-2 py-1 rounded" />
+              <span class="text-xs text-slate-500 ml-2">${new Date(item.created_at).toLocaleString()} • Lang: ${item.detected_languages}</span>
+            </div>
+            <div class="flex gap-2">
+              <button onclick="updateItem(${item.id})" class="text-xs bg-slate-800 hover:bg-indigo-600 px-3 py-1.5 rounded transition">Update</button>
+              <button onclick="deleteItem(${item.id})" class="text-xs bg-slate-800 hover:bg-rose-600 px-3 py-1.5 rounded transition">Delete</button>
+            </div>
+          </div>
+          <textarea id="content-${item.id}" rows="2"
+            class="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-sm text-slate-300 mt-2">${item.content}</textarea>
+        </div>
+      `
+        )
+        .join("");
+    }
+
+    async function updateItem(id) {
+      const title = document.getElementById(`title-${id}`).value;
+      const content = document.getElementById(`content-${id}`).value;
+
+      await fetch(`/api/transcriptions/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, content }),
+      });
+      loadHistory();
+    }
+
+    async function deleteItem(id) {
+      await fetch(`/api/transcriptions/${id}`, { method: "DELETE" });
+      loadHistory();
+    }
+
+    // Load dashboard on startup
+    loadHistory();
+  </script>
+</body>
+</html>
