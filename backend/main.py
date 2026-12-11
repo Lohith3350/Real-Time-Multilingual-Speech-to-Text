@@ -90,7 +90,9 @@ async def websocket_transcribe(websocket: WebSocket):
                 except Exception:
                     pass
 
-
+@app.get("/health")
+def health_check():
+    return {"status": "ok", "service": "real-time-multilingual-stt"}
 # --- CRUD Endpoints for Transcription History ---
 @app.post("/api/transcriptions", response_model=TranscriptionResponse)
 def create_transcription(item: TranscriptionCreate, db: Session = Depends(get_db)):
